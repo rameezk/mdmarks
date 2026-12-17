@@ -1,6 +1,9 @@
 use std::path::{Path, PathBuf};
 
+use url::Url;
+
 use crate::config::Spaces;
+use crate::normalize::{normalize, NormalizedUrl};
 use crate::select::by_exact_url;
 use crate::store::{Store, StoreError, StoredBookmark};
 
@@ -9,6 +12,28 @@ pub struct LaunchSpec {
     pub browser: Option<String>,
     pub profile_dir: Option<String>,
     pub url: String,
+    pub reuse_tab: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OpenTab {
+    pub window_id: String,
+    pub window_rank: usize,
+    pub index: usize,
+    pub active: bool,
+    pub url: String,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum OpenedVia {
+    ExistingTab,
+    Launch,
+}
+
+#[derive(Debug)]
+pub struct Opened {
+    pub bookmark: StoredBookmark,
+    pub via: OpenedVia,
 }
 
 pub struct SpaceResolver<'a> {
@@ -141,12 +166,103 @@ pub fn resolve_profile_dir(
 
 pub trait Launcher {
     fn launch(&self, spec: &LaunchSpec) -> Result<(), LaunchError>;
+    fn open_tabs(&self, browser: &str) -> Result<Vec<OpenTab>, LaunchError>;
+    fn focus_tab(&self, browser: &str, tab: &OpenTab) -> Result<(), LaunchError>;
 }
 
 #[derive(Debug)]
 pub enum LaunchError {
     Spawn(std::io::Error),
     Failed(std::process::ExitStatus),
+}
+
+fn page_identity(url: &str) -> Option<NormalizedUrl> {
+    let mut parsed = Url::parse(url).ok()?;
+    parsed.set_fragment(None);
+    normalize(parsed.as_str()).ok()
+}
+
+pub fn pick_tab<'a>(tabs: &'a [OpenTab], url: &str) -> Option<&'a OpenTab> {
+    let target = page_identity(url)?;
+    tabs.iter()
+        .filter(|tab| page_identity(&tab.url).as_ref() == Some(&target))
+        .min_by_key(|tab| (tab.window_rank, !tab.active, tab.index))
+}
+
+pub fn parse_tab_listing(listing: &str) -> Vec<OpenTab> {
+    let mut window_ids: Vec<&str> = Vec::new();
+    listing
+        .lines()
+        .filter_map(|line| {
+            let mut fields = line.splitn(4, '\t');
+            let window_id = fields.next()?;
+            let active_index: usize = fields.next()?.parse().ok()?;
+            let index: usize = fields.next()?.parse().ok()?;
+            let url = fields.next()?;
+            let window_rank = match window_ids.iter().position(|id| *id == window_id) {
+                Some(rank) => rank,
+                None => {
+                    window_ids.push(window_id);
+                    window_ids.len() - 1
+                }
+            };
+            Some(OpenTab {
+                window_id: window_id.to_string(),
+                window_rank,
+                index,
+                active: index == active_index,
+                url: url.to_string(),
+            })
+        })
+        .collect()
+}
+
+fn applescript_string(raw: &str) -> String {
+    format!("\"{}\"", raw.replace('\\', "\\\\").replace('"', "\\\""))
+}
+
+fn list_tabs_script(browser: &str) -> String {
+    let app = applescript_string(browser);
+    format!(
+        r#"on run argv
+	if application {app} is not running then return ""
+	set sep to character id 9
+	set out to {{}}
+	tell application {app}
+		repeat with w in windows
+			set wid to id of w
+			set ai to active tab index of w
+			set urls to URL of tabs of w
+			repeat with i from 1 to count of urls
+				set end of out to (wid as text) & sep & (ai as text) & sep & (i as text) & sep & (item i of urls)
+			end repeat
+		end repeat
+	end tell
+	set AppleScript's text item delimiters to linefeed
+	return out as text
+end run"#
+    )
+}
+
+fn focus_tab_script(browser: &str) -> String {
+    let app = applescript_string(browser);
+    format!(
+        r#"on run argv
+	set wid to item 1 of argv
+	set ti to (item 2 of argv) as integer
+	tell application {app}
+		repeat with w in windows
+			if (id of w as text) is wid then
+				set active tab index of w to ti
+				set index of w to 1
+				activate
+				return
+			end if
+		end repeat
+	end tell
+	error "window " & wid & " is gone"
+end run"#
+    )
 }
 
 impl std::fmt::Display for LaunchError {
@@ -167,6 +283,37 @@ impl Launcher for SystemLauncher {
         let argv = build_argv(spec);
         let status = std::process::Command::new(&argv[0])
             .args(&argv[1..])
+            .status()
+            .map_err(LaunchError::Spawn)?;
+        if status.success() {
+            Ok(())
+        } else {
+            Err(LaunchError::Failed(status))
+        }
+    }
+
+    fn open_tabs(&self, browser: &str) -> Result<Vec<OpenTab>, LaunchError> {
+        let output = std::process::Command::new("osascript")
+            .args(["-e", &list_tabs_script(browser)])
+            .stderr(std::process::Stdio::null())
+            .output()
+            .map_err(LaunchError::Spawn)?;
+        if !output.status.success() {
+            return Err(LaunchError::Failed(output.status));
+        }
+        Ok(parse_tab_listing(&String::from_utf8_lossy(&output.stdout)))
+    }
+
+    fn focus_tab(&self, browser: &str, tab: &OpenTab) -> Result<(), LaunchError> {
+        let status = std::process::Command::new("osascript")
+            .args([
+                "-e",
+                &focus_tab_script(browser),
+                &tab.window_id,
+                &tab.index.to_string(),
+            ])
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
             .status()
             .map_err(LaunchError::Spawn)?;
         if status.success() {
@@ -220,13 +367,32 @@ pub fn open(
     url: &str,
     resolver: &SpaceResolver,
     launcher: &dyn Launcher,
-) -> Result<StoredBookmark, OpenError> {
+) -> Result<Opened, OpenError> {
     let target = by_exact_url(store, url)
         .map_err(OpenError::Store)?
         .ok_or_else(|| OpenError::NotFound(url.to_string()))?;
     let spec = resolve_launch_spec(resolver, &target)?;
+    if focus_existing_tab(&spec, launcher) {
+        return Ok(Opened {
+            bookmark: target,
+            via: OpenedVia::ExistingTab,
+        });
+    }
     launcher.launch(&spec).map_err(OpenError::Launch)?;
-    Ok(target)
+    Ok(Opened {
+        bookmark: target,
+        via: OpenedVia::Launch,
+    })
+}
+
+fn focus_existing_tab(spec: &LaunchSpec, launcher: &dyn Launcher) -> bool {
+    let Some(browser) = spec.browser.as_deref().filter(|_| spec.reuse_tab) else {
+        return false;
+    };
+    let Ok(tabs) = launcher.open_tabs(browser) else {
+        return false;
+    };
+    pick_tab(&tabs, &spec.url).is_some_and(|tab| launcher.focus_tab(browser, tab).is_ok())
 }
 
 fn resolve_launch_spec(
@@ -245,6 +411,7 @@ fn resolve_launch_spec(
                 browser: None,
                 profile_dir: None,
                 url,
+                reuse_tab: false,
             })
         }
         Some(name) => name,
@@ -255,14 +422,16 @@ fn resolve_launch_spec(
         .get(name)
         .ok_or_else(|| OpenError::UnknownSpace(name.to_string()))?;
 
+    let chromium_support_dir = space
+        .chromium_support_dir
+        .as_deref()
+        .or_else(|| default_support_dir(&space.browser));
+
     let profile_dir = match &space.profile {
         None => None,
         Some(display_name) => {
-            let support_dir = space
-                .chromium_support_dir
-                .as_deref()
-                .or_else(|| default_support_dir(&space.browser))
-                .ok_or_else(|| OpenError::ProfileUnsupported {
+            let support_dir =
+                chromium_support_dir.ok_or_else(|| OpenError::ProfileUnsupported {
                     space: name.to_string(),
                     browser: space.browser.clone(),
                 })?;
@@ -281,6 +450,7 @@ fn resolve_launch_spec(
         browser: Some(space.browser.clone()),
         profile_dir,
         url,
+        reuse_tab: space.reuse_tab && chromium_support_dir.is_some(),
     })
 }
 
@@ -294,11 +464,39 @@ mod tests {
     #[derive(Default)]
     struct RecordingLauncher {
         argvs: RefCell<Vec<Vec<String>>>,
+        tabs: Vec<OpenTab>,
+        listing_fails: bool,
+        focus_fails: bool,
+        listed: RefCell<Vec<String>>,
+        focused: RefCell<Vec<(String, OpenTab)>>,
+    }
+
+    fn failed_status() -> std::process::ExitStatus {
+        use std::os::unix::process::ExitStatusExt;
+        std::process::ExitStatus::from_raw(1 << 8)
     }
 
     impl Launcher for RecordingLauncher {
         fn launch(&self, spec: &LaunchSpec) -> Result<(), LaunchError> {
             self.argvs.borrow_mut().push(build_argv(spec));
+            Ok(())
+        }
+
+        fn open_tabs(&self, browser: &str) -> Result<Vec<OpenTab>, LaunchError> {
+            self.listed.borrow_mut().push(browser.to_string());
+            if self.listing_fails {
+                return Err(LaunchError::Failed(failed_status()));
+            }
+            Ok(self.tabs.clone())
+        }
+
+        fn focus_tab(&self, browser: &str, tab: &OpenTab) -> Result<(), LaunchError> {
+            if self.focus_fails {
+                return Err(LaunchError::Failed(failed_status()));
+            }
+            self.focused
+                .borrow_mut()
+                .push((browser.to_string(), tab.clone()));
             Ok(())
         }
     }
@@ -325,6 +523,7 @@ mod tests {
                         browser: browser.to_string(),
                         profile: profile.map(str::to_string),
                         chromium_support_dir: None,
+                        reuse_tab: true,
                     },
                 )
             })
@@ -355,7 +554,8 @@ mod tests {
         let launcher = RecordingLauncher::default();
         let opened = open(&store, url, &resolver(None, None, &no_spaces), &launcher).unwrap();
 
-        assert_eq!(opened.frontmatter.url, url);
+        assert_eq!(opened.bookmark.frontmatter.url, url);
+        assert_eq!(opened.via, OpenedVia::Launch);
         assert_eq!(
             *launcher.argvs.borrow(),
             vec![vec!["open".to_string(), url.to_string()]]
@@ -611,6 +811,7 @@ mod tests {
                 browser: browser.to_string(),
                 profile: Some(profile.to_string()),
                 chromium_support_dir: support_dir.map(str::to_string),
+                reuse_tab: true,
             },
         );
         map
@@ -819,5 +1020,236 @@ mod tests {
             resolve_profile_dir(&unreadable_dir, "Work"),
             Err(ProfileResolveError::LocalStateUnreadable(_))
         ));
+    }
+
+    fn tab(window: &str, window_rank: usize, index: usize, active: bool, url: &str) -> OpenTab {
+        OpenTab {
+            window_id: window.to_string(),
+            window_rank,
+            index,
+            active,
+            url: url.to_string(),
+        }
+    }
+
+    fn helium_spaces(reuse_tab: bool) -> Spaces {
+        let mut map = chromium_space("work", "Helium", "Work", Some("net.imput.helium"));
+        map.get_mut("work").unwrap().reuse_tab = reuse_tab;
+        map
+    }
+
+    fn helium_fixture(url: &str) -> (TempDir, Store, TempDir) {
+        let dir = TempDir::new().unwrap();
+        let store = Store::new(dir.path());
+        seed_with_space(&store, "a.md", url, "X", "work");
+        let app_support = TempDir::new().unwrap();
+        write_local_state(app_support.path(), "net.imput.helium", LOCAL_STATE);
+        (dir, store, app_support)
+    }
+
+    #[test]
+    fn matching_tab_is_focused_and_nothing_launched() {
+        let url = "https://example.com/docs";
+        let (_dir, store, app_support) = helium_fixture(url);
+        let spaces = helium_spaces(true);
+        let launcher = RecordingLauncher {
+            tabs: vec![
+                tab("1", 0, 1, true, "https://other.example.com/"),
+                tab("2", 1, 3, false, url),
+            ],
+            ..Default::default()
+        };
+
+        let opened = open(
+            &store,
+            url,
+            &resolver_with_support(&spaces, app_support.path()),
+            &launcher,
+        )
+        .unwrap();
+
+        assert_eq!(opened.via, OpenedVia::ExistingTab);
+        assert_eq!(*launcher.listed.borrow(), vec!["Helium".to_string()]);
+        assert_eq!(
+            *launcher.focused.borrow(),
+            vec![("Helium".to_string(), tab("2", 1, 3, false, url))]
+        );
+        assert!(launcher.argvs.borrow().is_empty());
+    }
+
+    #[test]
+    fn no_matching_tab_launches_into_the_space_profile() {
+        let url = "https://example.com/docs";
+        let (_dir, store, app_support) = helium_fixture(url);
+        let spaces = helium_spaces(true);
+        let launcher = RecordingLauncher {
+            tabs: vec![tab("1", 0, 1, true, "https://example.com/docs/deeper")],
+            ..Default::default()
+        };
+
+        let opened = open(
+            &store,
+            url,
+            &resolver_with_support(&spaces, app_support.path()),
+            &launcher,
+        )
+        .unwrap();
+
+        assert_eq!(opened.via, OpenedVia::Launch);
+        assert!(launcher.focused.borrow().is_empty());
+        assert_eq!(
+            launcher.argvs.borrow()[0][4],
+            "--profile-directory=Profile 1"
+        );
+    }
+
+    #[test]
+    fn unreadable_tabs_fall_back_to_launch() {
+        let url = "https://example.com/docs";
+        let (_dir, store, app_support) = helium_fixture(url);
+        let spaces = helium_spaces(true);
+        let launcher = RecordingLauncher {
+            listing_fails: true,
+            ..Default::default()
+        };
+
+        let opened = open(
+            &store,
+            url,
+            &resolver_with_support(&spaces, app_support.path()),
+            &launcher,
+        )
+        .unwrap();
+
+        assert_eq!(opened.via, OpenedVia::Launch);
+        assert_eq!(launcher.argvs.borrow().len(), 1);
+    }
+
+    #[test]
+    fn failed_focus_falls_back_to_launch() {
+        let url = "https://example.com/docs";
+        let (_dir, store, app_support) = helium_fixture(url);
+        let spaces = helium_spaces(true);
+        let launcher = RecordingLauncher {
+            tabs: vec![tab("1", 0, 1, true, url)],
+            focus_fails: true,
+            ..Default::default()
+        };
+
+        let opened = open(
+            &store,
+            url,
+            &resolver_with_support(&spaces, app_support.path()),
+            &launcher,
+        )
+        .unwrap();
+
+        assert_eq!(opened.via, OpenedVia::Launch);
+        assert_eq!(launcher.argvs.borrow().len(), 1);
+    }
+
+    #[test]
+    fn reuse_tab_off_never_lists_tabs() {
+        let url = "https://example.com/docs";
+        let (_dir, store, app_support) = helium_fixture(url);
+        let spaces = helium_spaces(false);
+        let launcher = RecordingLauncher {
+            tabs: vec![tab("1", 0, 1, true, url)],
+            ..Default::default()
+        };
+
+        let opened = open(
+            &store,
+            url,
+            &resolver_with_support(&spaces, app_support.path()),
+            &launcher,
+        )
+        .unwrap();
+
+        assert_eq!(opened.via, OpenedVia::Launch);
+        assert!(launcher.listed.borrow().is_empty());
+    }
+
+    #[test]
+    fn non_chromium_and_spaceless_bookmarks_never_list_tabs() {
+        let dir = TempDir::new().unwrap();
+        let store = Store::new(dir.path());
+        seed_with_space(&store, "a.md", "https://example.com/a", "A", "work");
+        seed(&store, "b.md", "https://example.com/b", "B");
+        let spaces = spaces(&[("work", "Safari", None)]);
+        let launcher = RecordingLauncher {
+            tabs: vec![tab("1", 0, 1, true, "https://example.com/a")],
+            ..Default::default()
+        };
+
+        for url in ["https://example.com/a", "https://example.com/b"] {
+            let opened = open(&store, url, &resolver(None, None, &spaces), &launcher).unwrap();
+            assert_eq!(opened.via, OpenedVia::Launch, "{url}");
+        }
+        assert!(launcher.listed.borrow().is_empty());
+    }
+
+    #[test]
+    fn pick_tab_matches_the_same_page_despite_cosmetic_differences() {
+        let bookmark = "https://example.com/docs?id=7";
+        for candidate in [
+            "https://example.com/docs?id=7",
+            "http://www.example.com/docs/?id=7",
+            "https://example.com/docs?id=7&utm_source=news",
+            "https://example.com/docs?id=7#install",
+        ] {
+            let tabs = [tab("1", 0, 1, true, candidate)];
+            assert!(pick_tab(&tabs, bookmark).is_some(), "{candidate}");
+        }
+    }
+
+    #[test]
+    fn pick_tab_rejects_other_pages() {
+        let bookmark = "https://example.com/docs?id=7";
+        for candidate in [
+            "https://example.com/docs/deeper?id=7",
+            "https://example.com/docs?id=8",
+            "https://example.com/Docs?id=7",
+            "chrome://newtab/",
+            "not a url",
+        ] {
+            let tabs = [tab("1", 0, 1, true, candidate)];
+            assert!(pick_tab(&tabs, bookmark).is_none(), "{candidate}");
+        }
+    }
+
+    #[test]
+    fn pick_tab_prefers_front_window_then_its_active_tab() {
+        let url = "https://example.com/a";
+        let tabs = [
+            tab("back", 1, 1, true, url),
+            tab("front", 0, 2, false, url),
+            tab("front", 0, 5, true, url),
+            tab("front", 0, 7, false, url),
+        ];
+        assert_eq!(pick_tab(&tabs, url), Some(&tabs[2]));
+
+        let no_active = [tab("back", 1, 1, true, url), tab("front", 0, 4, false, url)];
+        assert_eq!(pick_tab(&no_active, url), Some(&no_active[1]));
+    }
+
+    #[test]
+    fn parse_tab_listing_ranks_windows_in_listing_order() {
+        let listing = "900\t2\t1\thttps://a.example/\n900\t2\t2\thttps://b.example/?x=1\tz\n17\t1\t1\thttps://c.example/\nbroken line\n";
+        assert_eq!(
+            parse_tab_listing(listing),
+            vec![
+                tab("900", 0, 1, false, "https://a.example/"),
+                tab("900", 0, 2, true, "https://b.example/?x=1\tz"),
+                tab("17", 1, 1, true, "https://c.example/"),
+            ]
+        );
+        assert!(parse_tab_listing("").is_empty());
+    }
+
+    #[test]
+    fn applescript_string_escapes_quotes_and_backslashes() {
+        assert_eq!(applescript_string("Helium"), "\"Helium\"");
+        assert_eq!(applescript_string(r#"a"b\c"#), r#""a\"b\\c""#);
     }
 }

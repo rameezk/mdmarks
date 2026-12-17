@@ -64,6 +64,8 @@ Resolution order for `open`:
 
 `profile` is stored as the human **display name**; mdmarks resolves it to the browser's internal profile at open time (see ADR-0002).
 
+`reuse_tab` (default `true`) makes `open` switch to a tab already showing the Bookmark instead of launching a new one. It applies only to Chromium-family Spaces (a configured `chromium_support_dir`, or `"Google Chrome"`); other browsers and Space-less Bookmarks always launch. Set `reuse_tab = false` on a Space to always launch (see ADR-0007).
+
 ## 5. CLI surface
 
 Binary: `mdmarks`. Read commands (`list`, `search`) accept `--json`.
@@ -73,7 +75,7 @@ Binary: `mdmarks`. Read commands (`list`, `search`) accept `--json`.
 | `add <url>` | Fetch the page title (fall back to the url on failure), write a new Bookmark. On a normalized-url dedup hit, report the existing Bookmark and write nothing. |
 | `list` | List all Bookmarks, sorted by `added` descending. `--json` for machine output. |
 | `search <query>` | Fuzzy search (see below). `--json` for machine output. `--space <name>` filters by Space. |
-| `open <url>` | Launch the Bookmark whose `url` matches **exactly** (verbatim string equality), in its resolved Space (§4). `--space <name>` overrides. The machine ABI the Alfred workflow (§7) calls. |
+| `open <url>` | Launch the Bookmark whose `url` matches **exactly** (verbatim string equality), in its resolved Space (§4), or switch to a tab already showing it when the Space reuses tabs. `--space <name>` overrides. The machine ABI the Alfred workflow (§7) calls. |
 | `go <query>` | Fuzzy-find a Bookmark and launch it - the human terminal path (see below). `--space <name>` overrides. `--first`/`-1` launches the top-ranked match. |
 | `rm <url>` | Delete the Bookmark whose `url` matches exactly. |
 | `import <file.html>` | Ingest an exported Netscape bookmark HTML file (§6). |
@@ -107,7 +109,7 @@ Each record carries the frontmatter fields under their frontmatter-schema names;
 - **Ambiguity rule**: exactly one match launches it. Zero or more than one launches nothing and prints the candidates for the user to narrow. No score thresholds.
 - **`--first` / `-1`**: launch the top-ranked match of a **non-empty** query. An empty (or whitespace-only) query with `--first` is an error - `--first` is "feeling lucky about this query", never an arbitrary launch. `--first` with zero matches is still no-match.
 - **Launch**: identical to `open` - the resolved Space's browser/profile (§4), the stored url launched **verbatim**.
-- **No `--json`**: `go` is an action, not a query. Its stdout on launch is the same two-line `Opening "<title>" / <url>` as `open`.
+- **No `--json`**: `go` is an action, not a query. Its stdout on launch is the same two-line `Opening "<title>" / <url>` as `open` (`Switched to "<title>" / <url>` when an existing tab was reused).
 - **Contract**: launch exits `0`. No match prints to **stderr** and exits `1`. Ambiguous (including the bare empty-query listing) prints candidates to **stderr** and exits `2`. Candidate lines reuse the `search` human line format, so `go` and `search` render matches identically.
 
 ### Performance requirement (from #3)

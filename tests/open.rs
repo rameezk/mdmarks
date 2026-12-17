@@ -7,6 +7,8 @@ struct Harness {
     bin_dir: TempDir,
     home: TempDir,
     log: std::path::PathBuf,
+    tabs: std::path::PathBuf,
+    focus_log: std::path::PathBuf,
 }
 
 fn harness() -> Harness {
@@ -24,11 +26,26 @@ fn harness() -> Harness {
     )
     .unwrap();
     std::fs::set_permissions(&fake_open, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let tabs = bin_dir.path().join("tabs.txt");
+    let focus_log = bin_dir.path().join("focus.log");
+    let fake_osascript = bin_dir.path().join("osascript");
+    std::fs::write(
+        &fake_osascript,
+        format!(
+            "#!/bin/sh\nshift 2\nif [ $# -eq 0 ]; then\n  [ -f \"{tabs}\" ] && cat \"{tabs}\"\n  exit 0\nfi\nprintf '%s\\n' \"$@\" > \"{focus_log}\"\n",
+            tabs = tabs.display(),
+            focus_log = focus_log.display()
+        ),
+    )
+    .unwrap();
+    std::fs::set_permissions(&fake_osascript, std::fs::Permissions::from_mode(0o755)).unwrap();
     Harness {
         store,
         bin_dir,
         home,
         log,
+        tabs,
+        focus_log,
     }
 }
 
@@ -75,12 +92,31 @@ impl Harness {
     }
 
     fn launched(&self) -> Vec<String> {
-        match std::fs::read_to_string(&self.log) {
-            Ok(s) => s.lines().map(str::to_string).collect(),
-            Err(_) => Vec::new(),
-        }
+        lines_of(&self.log)
+    }
+
+    fn browser_has_tabs(&self, tabs: &[(&str, usize, usize, &str)]) {
+        let listing: String = tabs
+            .iter()
+            .map(|(window, active, index, url)| format!("{window}\t{active}\t{index}\t{url}\n"))
+            .collect();
+        std::fs::write(&self.tabs, listing).unwrap();
+    }
+
+    fn focused(&self) -> Vec<String> {
+        lines_of(&self.focus_log)
     }
 }
+
+fn lines_of(path: &std::path::Path) -> Vec<String> {
+    match std::fs::read_to_string(path) {
+        Ok(s) => s.lines().map(str::to_string).collect(),
+        Err(_) => Vec::new(),
+    }
+}
+
+const HELIUM_WORK: &str =
+    "[spaces.work]\nbrowser = \"Helium\"\nprofile = \"Work\"\nchromium_support_dir = \"net.imput.helium\"\n";
 
 #[test]
 fn open_launches_the_verbatim_url_via_launchservices_default() {
@@ -331,4 +367,61 @@ fn open_profile_with_malformed_local_state_errors_and_launches_nothing() {
     h.mdmarks().args(["open", url]).assert().failure();
 
     assert!(h.launched().is_empty());
+}
+
+#[test]
+fn open_switches_to_an_existing_tab_instead_of_launching() {
+    let h = harness();
+    let url = "https://example.com/docs?utm_source=news";
+    h.seed("x.md", url, "Docs", "work");
+    h.write_config(HELIUM_WORK);
+    h.write_local_state("net.imput.helium", LOCAL_STATE);
+    h.browser_has_tabs(&[
+        ("111", 1, 1, "https://other.example.com/"),
+        ("222", 1, 1, "https://news.example.com/"),
+        ("222", 1, 2, "https://www.example.com/docs/#intro"),
+    ]);
+
+    h.mdmarks()
+        .args(["open", url])
+        .assert()
+        .success()
+        .stdout(predicates::str::contains("Switched to \"Docs\""));
+
+    assert_eq!(h.focused(), vec!["222".to_string(), "2".to_string()]);
+    assert!(h.launched().is_empty());
+}
+
+#[test]
+fn open_launches_when_no_tab_shows_the_bookmark() {
+    let h = harness();
+    let url = "https://example.com/docs";
+    h.seed("x.md", url, "Docs", "work");
+    h.write_config(HELIUM_WORK);
+    h.write_local_state("net.imput.helium", LOCAL_STATE);
+    h.browser_has_tabs(&[("111", 1, 1, "https://example.com/docs/getting-started")]);
+
+    h.mdmarks()
+        .args(["open", url])
+        .assert()
+        .success()
+        .stdout(predicates::str::contains("Opening \"Docs\""));
+
+    assert!(h.focused().is_empty());
+    assert_eq!(h.launched().last().map(String::as_str), Some(url));
+}
+
+#[test]
+fn open_with_reuse_tab_off_never_looks_at_tabs() {
+    let h = harness();
+    let url = "https://example.com/docs";
+    h.seed("x.md", url, "Docs", "work");
+    h.write_config(&format!("{HELIUM_WORK}reuse_tab = false\n"));
+    h.write_local_state("net.imput.helium", LOCAL_STATE);
+    h.browser_has_tabs(&[("111", 1, 1, url)]);
+
+    h.mdmarks().args(["open", url]).assert().success();
+
+    assert!(h.focused().is_empty());
+    assert_eq!(h.launched().last().map(String::as_str), Some(url));
 }
