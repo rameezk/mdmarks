@@ -14,6 +14,12 @@ pub struct SpaceConfig {
     pub profile: Option<String>,
     #[serde(default)]
     pub chromium_support_dir: Option<String>,
+    #[serde(default = "reuse_tab_default")]
+    pub reuse_tab: bool,
+}
+
+fn reuse_tab_default() -> bool {
+    true
 }
 
 #[derive(Debug, Default, Deserialize)]

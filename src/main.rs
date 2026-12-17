@@ -9,7 +9,7 @@ use mdmarks::config::{self, resolve_store_path, Config};
 use mdmarks::import::import;
 use mdmarks::json;
 use mdmarks::list::{bookmarks_in_space, list, render_line};
-use mdmarks::open::{open, SpaceResolver, SystemLauncher};
+use mdmarks::open::{open, OpenedVia, SpaceResolver, SystemLauncher};
 use mdmarks::rm::rm;
 use mdmarks::search::rank;
 use mdmarks::spaces;
@@ -201,8 +201,12 @@ fn run(cli: Cli) -> Result<ExitCode, String> {
             };
             let opened =
                 open(&store, &url, &resolver, &SystemLauncher).map_err(|e| e.to_string())?;
-            println!("Opening \"{}\"", opened.frontmatter.display_title());
-            println!("  {}", opened.frontmatter.url);
+            let verb = match opened.via {
+                OpenedVia::ExistingTab => "Switched to",
+                OpenedVia::Launch => "Opening",
+            };
+            println!("{verb} \"{}\"", opened.bookmark.frontmatter.display_title());
+            println!("  {}", opened.bookmark.frontmatter.url);
             Ok(ExitCode::SUCCESS)
         }
     }

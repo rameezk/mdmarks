@@ -435,10 +435,16 @@ fn run_action_body(space_arg: &str, url: &str, add_exit: u8, add_stdout: &str) -
 #[test]
 fn action_output_carries_the_result_line_and_url_for_the_default_row() {
     let (ok, body) = run_action_body("", "https://example.com/x", 0, "Saved ✓ Example");
-    assert!(ok, "the action must exit 0 so Alfred does not flag an error");
+    assert!(
+        ok,
+        "the action must exit 0 so Alfred does not flag an error"
+    );
     assert!(body.contains("Saved ✓ Example"), "body: {body}");
     assert!(body.contains("https://example.com/x"), "body: {body}");
-    assert!(body.contains("(default)"), "body must name the Space: {body}");
+    assert!(
+        body.contains("(default)"),
+        "body must name the Space: {body}"
+    );
 }
 
 #[test]
@@ -454,7 +460,12 @@ fn action_output_names_the_chosen_space_and_survives_already_saved_exit() {
 
 #[test]
 fn action_output_includes_the_error_text_when_add_fails() {
-    let (ok, body) = run_action_body("", "https://example.com/x", 1, "error: not a valid http(s) url");
+    let (ok, body) = run_action_body(
+        "",
+        "https://example.com/x",
+        1,
+        "error: not a valid http(s) url",
+    );
     assert!(ok, "an add error must not leave the action non-zero");
     assert!(
         body.contains("error: not a valid http(s) url"),

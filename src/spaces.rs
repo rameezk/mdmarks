@@ -49,6 +49,7 @@ mod tests {
             browser: browser.to_string(),
             profile: profile.map(str::to_string),
             chromium_support_dir: None,
+            reuse_tab: true,
         }
     }
 
