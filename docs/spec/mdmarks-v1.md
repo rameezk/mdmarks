@@ -66,6 +66,16 @@ Resolution order for `open`:
 
 `reuse_tab` (default `true`) makes `open` switch to a tab already showing the Bookmark instead of launching a new one. It applies only to Chromium-family Spaces (a configured `chromium_support_dir`, or `"Google Chrome"`); other browsers and Space-less Bookmarks always launch. Set `reuse_tab = false` on a Space to always launch (see ADR-0007).
 
+A tab is reused when it shows the same page as the Bookmark (normalized url, fragment ignored). A top-level `reuse_tab_prefixes` list widens that for sites where every page under a root is one place:
+
+```toml
+reuse_tab_prefixes = [
+  "https://github.com/orgs/acme/projects/17",
+]
+```
+
+When a Bookmark's url sits under a prefix, any tab under the same prefix is reused (prefixes are normalized and match on whole path segments, so `/projects/17` never covers `/projects/170`). A tab showing the exact page still wins over one that only shares the prefix. An unparseable prefix is a config error.
+
 ## 5. CLI surface
 
 Binary: `mdmarks`. Read commands (`list`, `search`) accept `--json`.

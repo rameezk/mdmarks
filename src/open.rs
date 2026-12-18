@@ -1,9 +1,7 @@
 use std::path::{Path, PathBuf};
 
-use url::Url;
-
 use crate::config::Spaces;
-use crate::normalize::{normalize, NormalizedUrl};
+use crate::normalize::{normalize_page, NormalizedUrl};
 use crate::select::by_exact_url;
 use crate::store::{Store, StoreError, StoredBookmark};
 
@@ -41,6 +39,7 @@ pub struct SpaceResolver<'a> {
     pub default_space: Option<&'a str>,
     pub spaces: &'a Spaces,
     pub app_support: &'a Path,
+    pub reuse_tab_prefixes: &'a [NormalizedUrl],
 }
 
 pub fn build_argv(spec: &LaunchSpec) -> Vec<String> {
@@ -176,17 +175,29 @@ pub enum LaunchError {
     Failed(std::process::ExitStatus),
 }
 
-fn page_identity(url: &str) -> Option<NormalizedUrl> {
-    let mut parsed = Url::parse(url).ok()?;
-    parsed.set_fragment(None);
-    normalize(parsed.as_str()).ok()
-}
-
-pub fn pick_tab<'a>(tabs: &'a [OpenTab], url: &str) -> Option<&'a OpenTab> {
-    let target = page_identity(url)?;
+pub fn pick_tab<'a>(
+    tabs: &'a [OpenTab],
+    url: &str,
+    reuse_tab_prefixes: &[NormalizedUrl],
+) -> Option<&'a OpenTab> {
+    let target = normalize_page(url).ok()?;
+    let scopes: Vec<&NormalizedUrl> = reuse_tab_prefixes
+        .iter()
+        .filter(|prefix| target.is_within(prefix))
+        .collect();
     tabs.iter()
-        .filter(|tab| page_identity(&tab.url).as_ref() == Some(&target))
-        .min_by_key(|tab| (tab.window_rank, !tab.active, tab.index))
+        .filter_map(|tab| {
+            let page = normalize_page(&tab.url).ok()?;
+            if page == target {
+                Some((false, tab))
+            } else if scopes.iter().any(|prefix| page.is_within(prefix)) {
+                Some((true, tab))
+            } else {
+                None
+            }
+        })
+        .min_by_key(|(via_prefix, tab)| (*via_prefix, tab.window_rank, !tab.active, tab.index))
+        .map(|(_, tab)| tab)
 }
 
 pub fn parse_tab_listing(listing: &str) -> Vec<OpenTab> {
@@ -372,7 +383,7 @@ pub fn open(
         .map_err(OpenError::Store)?
         .ok_or_else(|| OpenError::NotFound(url.to_string()))?;
     let spec = resolve_launch_spec(resolver, &target)?;
-    if focus_existing_tab(&spec, launcher) {
+    if focus_existing_tab(&spec, resolver.reuse_tab_prefixes, launcher) {
         return Ok(Opened {
             bookmark: target,
             via: OpenedVia::ExistingTab,
@@ -385,14 +396,19 @@ pub fn open(
     })
 }
 
-fn focus_existing_tab(spec: &LaunchSpec, launcher: &dyn Launcher) -> bool {
+fn focus_existing_tab(
+    spec: &LaunchSpec,
+    reuse_tab_prefixes: &[NormalizedUrl],
+    launcher: &dyn Launcher,
+) -> bool {
     let Some(browser) = spec.browser.as_deref().filter(|_| spec.reuse_tab) else {
         return false;
     };
     let Ok(tabs) = launcher.open_tabs(browser) else {
         return false;
     };
-    pick_tab(&tabs, &spec.url).is_some_and(|tab| launcher.focus_tab(browser, tab).is_ok())
+    pick_tab(&tabs, &spec.url, reuse_tab_prefixes)
+        .is_some_and(|tab| launcher.focus_tab(browser, tab).is_ok())
 }
 
 fn resolve_launch_spec(
@@ -540,6 +556,7 @@ mod tests {
             default_space,
             spaces,
             app_support: Path::new("/nonexistent"),
+            reuse_tab_prefixes: &[],
         }
     }
 
@@ -795,6 +812,7 @@ mod tests {
             default_space: None,
             spaces,
             app_support,
+            reuse_tab_prefixes: &[],
         }
     }
 
@@ -1199,7 +1217,7 @@ mod tests {
             "https://example.com/docs?id=7#install",
         ] {
             let tabs = [tab("1", 0, 1, true, candidate)];
-            assert!(pick_tab(&tabs, bookmark).is_some(), "{candidate}");
+            assert!(pick_tab(&tabs, bookmark, &[]).is_some(), "{candidate}");
         }
     }
 
@@ -1214,7 +1232,7 @@ mod tests {
             "not a url",
         ] {
             let tabs = [tab("1", 0, 1, true, candidate)];
-            assert!(pick_tab(&tabs, bookmark).is_none(), "{candidate}");
+            assert!(pick_tab(&tabs, bookmark, &[]).is_none(), "{candidate}");
         }
     }
 
@@ -1227,10 +1245,10 @@ mod tests {
             tab("front", 0, 5, true, url),
             tab("front", 0, 7, false, url),
         ];
-        assert_eq!(pick_tab(&tabs, url), Some(&tabs[2]));
+        assert_eq!(pick_tab(&tabs, url, &[]), Some(&tabs[2]));
 
         let no_active = [tab("back", 1, 1, true, url), tab("front", 0, 4, false, url)];
-        assert_eq!(pick_tab(&no_active, url), Some(&no_active[1]));
+        assert_eq!(pick_tab(&no_active, url, &[]), Some(&no_active[1]));
     }
 
     #[test]
@@ -1251,5 +1269,92 @@ mod tests {
     fn applescript_string_escapes_quotes_and_backslashes() {
         assert_eq!(applescript_string("Helium"), "\"Helium\"");
         assert_eq!(applescript_string(r#"a"b\c"#), r#""a\"b\\c""#);
+    }
+
+    fn prefixes(raw: &[&str]) -> Vec<NormalizedUrl> {
+        raw.iter().map(|p| normalize_page(p).unwrap()).collect()
+    }
+
+    #[test]
+    fn pick_tab_reuses_any_tab_under_a_prefix_covering_the_bookmark() {
+        let board = "https://github.com/orgs/acme/projects/17";
+        let bookmark = "https://github.com/orgs/acme/projects/17/views/2";
+        let tabs = [tab(
+            "1",
+            0,
+            1,
+            true,
+            "https://github.com/orgs/acme/projects/17/views/4?pane=issue&itemId=9",
+        )];
+
+        assert!(pick_tab(&tabs, bookmark, &[]).is_none());
+        assert_eq!(
+            pick_tab(&tabs, bookmark, &prefixes(&[board])),
+            Some(&tabs[0])
+        );
+    }
+
+    #[test]
+    fn pick_tab_ignores_prefixes_that_do_not_cover_the_bookmark() {
+        let bookmark = "https://github.com/orgs/acme/projects/18/views/1";
+        let tabs = [tab(
+            "1",
+            0,
+            1,
+            true,
+            "https://github.com/orgs/acme/projects/17/views/4",
+        )];
+
+        assert!(pick_tab(
+            &tabs,
+            bookmark,
+            &prefixes(&["https://github.com/orgs/acme/projects/17"])
+        )
+        .is_none());
+    }
+
+    #[test]
+    fn pick_tab_prefers_an_exact_page_over_a_prefix_match() {
+        let bookmark = "https://github.com/orgs/acme/projects/17/views/2";
+        let tabs = [
+            tab(
+                "front",
+                0,
+                1,
+                true,
+                "https://github.com/orgs/acme/projects/17/views/4",
+            ),
+            tab("back", 1, 3, false, bookmark),
+        ];
+
+        assert_eq!(
+            pick_tab(
+                &tabs,
+                bookmark,
+                &prefixes(&["https://github.com/orgs/acme/projects/17"])
+            ),
+            Some(&tabs[1])
+        );
+    }
+
+    #[test]
+    fn open_passes_configured_prefixes_to_tab_matching() {
+        let url = "https://example.com/board/views/2";
+        let (_dir, store, app_support) = helium_fixture(url);
+        let spaces = helium_spaces(true);
+        let board = prefixes(&["https://example.com/board"]);
+        let launcher = RecordingLauncher {
+            tabs: vec![tab("1", 0, 1, true, "https://example.com/board/views/4")],
+            ..Default::default()
+        };
+        let resolver = SpaceResolver {
+            reuse_tab_prefixes: &board,
+            ..resolver_with_support(&spaces, app_support.path())
+        };
+
+        let opened = open(&store, url, &resolver, &launcher).unwrap();
+
+        assert_eq!(opened.via, OpenedVia::ExistingTab);
+        assert!(launcher.argvs.borrow().is_empty());
     }
 }

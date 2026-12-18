@@ -66,6 +66,27 @@ pub fn normalize(input: &str) -> Result<NormalizedUrl, NormalizeError> {
     Ok(NormalizedUrl(out))
 }
 
+pub fn normalize_page(input: &str) -> Result<NormalizedUrl, NormalizeError> {
+    let mut parsed = Url::parse(input).map_err(NormalizeError)?;
+    parsed.set_fragment(None);
+    normalize(parsed.as_str())
+}
+
+impl NormalizedUrl {
+    pub fn is_within(&self, prefix: &NormalizedUrl) -> bool {
+        let (page, prefix) = (self.as_str(), prefix.as_str());
+        match page.strip_prefix(prefix) {
+            None => false,
+            Some(rest) => {
+                rest.is_empty()
+                    || prefix.ends_with('/')
+                    || rest.starts_with('/')
+                    || rest.starts_with('?')
+            }
+        }
+    }
+}
+
 fn is_tracker(key: &str) -> bool {
     key.starts_with("utm_") || matches!(key, "fbclid" | "gclid" | "mc_eid" | "ref")
 }
@@ -88,6 +109,53 @@ mod tests {
             normalize(b).unwrap(),
             "expected {a} and {b} to normalize distinct"
         );
+    }
+
+    fn within(page: &str, prefix: &str) -> bool {
+        normalize_page(page)
+            .unwrap()
+            .is_within(&normalize_page(prefix).unwrap())
+    }
+
+    #[test]
+    fn normalize_page_drops_the_fragment() {
+        assert_eq!(
+            normalize_page("https://example.com/a#section").unwrap(),
+            normalize("https://example.com/a").unwrap()
+        );
+    }
+
+    #[test]
+    fn is_within_covers_the_prefix_and_pages_below_it() {
+        let prefix = "https://github.com/orgs/acme/projects/17";
+        assert!(within(prefix, prefix));
+        assert!(within("https://github.com/orgs/acme/projects/17/", prefix));
+        assert!(within(
+            "http://www.github.com/orgs/acme/projects/17/views/4?pane=issue&itemId=3#x",
+            prefix
+        ));
+        assert!(within(
+            "https://github.com/orgs/acme/projects/17?query=open",
+            prefix
+        ));
+    }
+
+    #[test]
+    fn is_within_respects_path_segment_boundaries() {
+        let prefix = "https://github.com/orgs/acme/projects/17";
+        assert!(!within("https://github.com/orgs/acme/projects/170", prefix));
+        assert!(!within("https://github.com/orgs/acme/projects", prefix));
+        assert!(!within("https://gitlab.com/orgs/acme/projects/17", prefix));
+    }
+
+    #[test]
+    fn is_within_root_prefix_covers_the_whole_site() {
+        assert!(within("https://example.com/a/b", "https://example.com/"));
+        assert!(within("https://example.com/a/b", "https://example.com"));
+        assert!(!within(
+            "https://example.community/a",
+            "https://example.com"
+        ));
     }
 
     #[test]
