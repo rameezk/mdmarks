@@ -3,8 +3,6 @@ use std::path::PathBuf;
 use indexmap::IndexMap;
 use serde::Deserialize;
 
-use crate::normalize::{normalize_page, NormalizedUrl};
-
 pub const STORE_ENV: &str = "MDMARKS_STORE";
 
 pub type Spaces = IndexMap<String, SpaceConfig>;
@@ -31,8 +29,6 @@ struct ConfigFile {
     default_space: Option<String>,
     #[serde(default)]
     spaces: Spaces,
-    #[serde(default)]
-    reuse_tab_prefixes: Vec<String>,
 }
 
 #[derive(Debug)]
@@ -40,7 +36,6 @@ pub struct Config {
     pub store: PathBuf,
     pub default_space: Option<String>,
     pub spaces: Spaces,
-    pub reuse_tab_prefixes: Vec<NormalizedUrl>,
 }
 
 #[derive(Debug)]
@@ -48,7 +43,6 @@ pub enum ConfigError {
     Io(std::io::Error),
     Toml(toml::de::Error),
     NoHome,
-    ReuseTabPrefix(String),
 }
 
 impl std::fmt::Display for ConfigError {
@@ -57,9 +51,6 @@ impl std::fmt::Display for ConfigError {
             ConfigError::Io(e) => write!(f, "reading config: {e}"),
             ConfigError::Toml(e) => write!(f, "parsing config.toml: {e}"),
             ConfigError::NoHome => write!(f, "could not determine home directory"),
-            ConfigError::ReuseTabPrefix(raw) => {
-                write!(f, "reuse_tab_prefixes: \"{raw}\" is not a valid url")
-            }
         }
     }
 }
@@ -73,16 +64,10 @@ impl Config {
             Some(raw) => expand_tilde(&raw)?,
             None => store_or_default(file.store.as_deref())?,
         };
-        let reuse_tab_prefixes = file
-            .reuse_tab_prefixes
-            .iter()
-            .map(|raw| normalize_page(raw).map_err(|_| ConfigError::ReuseTabPrefix(raw.clone())))
-            .collect::<Result<_, _>>()?;
         Ok(Config {
             store,
             default_space: file.default_space,
             spaces: file.spaces,
-            reuse_tab_prefixes,
         })
     }
 }

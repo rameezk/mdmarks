@@ -23,6 +23,7 @@ YAML frontmatter. `url` is the only required field.
 | `added` | date-time | no | Set on `add`; preserved from `ADD_DATE` on `import`. |
 | `description` | string | no | Short summary. |
 | `space` | string | no | Abstract **Space** label (see §4). Unset means the default space. |
+| `reuse_tab_prefix` | string | no | Url prefix: any open tab under it counts as this Bookmark's tab (see §4). |
 
 The body below the frontmatter is free-form notes, ignored by search matching (see §5).
 
@@ -66,15 +67,14 @@ Resolution order for `open`:
 
 `reuse_tab` (default `true`) makes `open` switch to a tab already showing the Bookmark instead of launching a new one. It applies only to Chromium-family Spaces (a configured `chromium_support_dir`, or `"Google Chrome"`); other browsers and Space-less Bookmarks always launch. Set `reuse_tab = false` on a Space to always launch (see ADR-0007).
 
-A tab is reused when it shows the same page as the Bookmark (normalized url, fragment ignored). A top-level `reuse_tab_prefixes` list widens that for sites where every page under a root is one place:
+A tab is reused when it shows the same page as the Bookmark (normalized url, fragment ignored). A Bookmark's optional `reuse_tab_prefix` frontmatter field widens that for sites where every page under a root is one place:
 
-```toml
-reuse_tab_prefixes = [
-  "https://github.com/orgs/acme/projects/17",
-]
+```yaml
+url: https://github.com/orgs/acme/projects/17/views/2
+reuse_tab_prefix: https://github.com/orgs/acme/projects/17
 ```
 
-When a Bookmark's url sits under a prefix, any tab under the same prefix is reused (prefixes are normalized and match on whole path segments, so `/projects/17` never covers `/projects/170`). A tab showing the exact page still wins over one that only shares the prefix. An unparseable prefix is a config error.
+Any tab under the prefix is then reused (prefixes are normalized and match on whole path segments, so `/projects/17` never covers `/projects/170`). A tab showing the exact page still wins over one that only shares the prefix. A prefix that is not a valid url, or that the Bookmark's own url is not under, is an error and launches nothing.
 
 ## 5. CLI surface
 

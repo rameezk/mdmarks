@@ -26,9 +26,11 @@ The AppleScript dictionary does not expose which profile a window belongs to, so
 
 Browser not running, the macOS automation permission denied, a script error, or the window closing between the two calls - all fall back to the existing launch. Reuse can only ever save a tab; it never stops a Bookmark from opening. Stdout says `Switched to` instead of `Opening` when an existing tab was used.
 
-### Amendment: configured prefixes widen what counts as the same page
+### Amendment: a Bookmark's prefix widens what counts as the same page
 
-Some sites are one place reached through many urls - a GitHub project board's views (`/views/2`, `/views/4?pane=issue&...`) are the same board. A top-level `reuse_tab_prefixes` list in config covers them: when the Bookmark's url is under a prefix, any tab under that prefix is reused, exact-page tabs first. Prefixes live in config, not in Bookmark frontmatter, because they describe how a site behaves rather than one Bookmark: one entry covers every Bookmark under it and survives a Bookmark being removed and re-added. Matching stays on whole path segments and the strict page rule remains the default, so two repos in one GitHub org never share a tab unless a prefix says so.
+Some sites are one place reached through many urls - a GitHub project board's views (`/views/2`, `/views/4?pane=issue&...`) are the same board. A Bookmark's optional `reuse_tab_prefix` frontmatter field covers them: any tab under the prefix is reused, exact-page tabs first. Matching stays on whole path segments, and the strict page rule remains the default, so two repos in one GitHub org never share a tab unless a Bookmark says so. A prefix that is not a url, or that does not cover the Bookmark's own url, is an error rather than silently matching nothing.
+
+The prefix first lived in a top-level `reuse_tab_prefixes` config list. It moved to frontmatter because prefixes are work and client urls, and config is typically kept in dotfiles that are often public, while the Store is private and already holds the Bookmark's full url. Frontmatter also takes effect on save, with no config rebuild, and keeps everything about how a Bookmark opens in its own file. The cost - a prefix shared by several Bookmarks is repeated in each - is accepted.
 
 ## Alternatives rejected
 

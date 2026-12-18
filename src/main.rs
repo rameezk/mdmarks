@@ -198,7 +198,6 @@ fn run(cli: Cli) -> Result<ExitCode, String> {
                 default_space: config.default_space.as_deref(),
                 spaces: &config.spaces,
                 app_support: &app_support,
-                reuse_tab_prefixes: &config.reuse_tab_prefixes,
             };
             let opened =
                 open(&store, &url, &resolver, &SystemLauncher).map_err(|e| e.to_string())?;

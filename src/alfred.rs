@@ -112,6 +112,7 @@ mod tests {
             added: None,
             description: None,
             space: space.map(str::to_string),
+            reuse_tab_prefix: None,
         }
     }
 

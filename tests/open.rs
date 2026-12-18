@@ -427,13 +427,17 @@ fn open_with_reuse_tab_off_never_looks_at_tabs() {
 }
 
 #[test]
-fn open_reuses_a_tab_under_a_configured_prefix() {
+fn open_reuses_a_tab_under_the_bookmark_reuse_tab_prefix() {
     let h = harness();
     let url = "https://github.com/orgs/acme/projects/17/views/2";
-    h.seed("x.md", url, "Board", "work");
-    h.write_config(&format!(
-        "reuse_tab_prefixes = [\"https://github.com/orgs/acme/projects/17\"]\n{HELIUM_WORK}"
-    ));
+    std::fs::write(
+        h.store.path().join("board.md"),
+        format!(
+            "---\nurl: {url}\ntitle: Board\nspace: work\nreuse_tab_prefix: https://github.com/orgs/acme/projects/17\n---\n\nnotes\n"
+        ),
+    )
+    .unwrap();
+    h.write_config(HELIUM_WORK);
     h.write_local_state("net.imput.helium", LOCAL_STATE);
     h.browser_has_tabs(&[(
         "111",
@@ -453,21 +457,23 @@ fn open_reuses_a_tab_under_a_configured_prefix() {
 }
 
 #[test]
-fn open_rejects_an_invalid_reuse_tab_prefix() {
+fn open_rejects_a_reuse_tab_prefix_that_does_not_cover_the_bookmark() {
     let h = harness();
     let url = "https://example.com/a";
-    h.seed("x.md", url, "A", "work");
-    h.write_config(&format!(
-        "reuse_tab_prefixes = [\"not a url\"]\n{HELIUM_WORK}"
-    ));
+    std::fs::write(
+        h.store.path().join("a.md"),
+        format!("---\nurl: {url}\nspace: work\nreuse_tab_prefix: https://example.com/b\n---\n"),
+    )
+    .unwrap();
+    h.write_config(HELIUM_WORK);
     h.write_local_state("net.imput.helium", LOCAL_STATE);
 
     h.mdmarks()
         .args(["open", url])
         .assert()
         .failure()
-        .stderr(predicates::str::contains("reuse_tab_prefixes"))
-        .stderr(predicates::str::contains("not a url"));
+        .stderr(predicates::str::contains("reuse_tab_prefix"))
+        .stderr(predicates::str::contains("does not cover the bookmark url"));
 
     assert!(h.launched().is_empty());
 }
