@@ -23,7 +23,7 @@ The space used when a bookmark declares none, set in config.
 Ingesting bookmarks from an exported Netscape bookmark HTML file (Chrome, Firefox, Safari), mapping folders to tags and preserving original add dates.
 
 **Frontmatter**:
-The structured YAML metadata block at the top of a bookmark file. `url` is required; `title`, `tags`, `added`, `description`, and `space` are optional. The url is stored verbatim and never mutated.
+The structured YAML metadata block at the top of a bookmark file. `url` is required; `title`, `tags`, `added`, `description`, `space`, and `reuse_tab_prefix` are optional. The url is stored verbatim and never mutated.
 _Avoid_: Header, metadata block
 
 **Normalized URL**:

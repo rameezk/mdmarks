@@ -62,6 +62,7 @@ mod tests {
             added: Some("2026-01-01T00:00:00+00:00".to_string()),
             description: Some("a note".to_string()),
             space: Some("work".to_string()),
+            reuse_tab_prefix: None,
         };
         let b = bookmark(fm);
         let value: serde_json::Value = serde_json::from_str(&render(&[&b])).unwrap();
@@ -84,6 +85,7 @@ mod tests {
             added: None,
             description: None,
             space: None,
+            reuse_tab_prefix: None,
         };
         let b = bookmark(fm);
         let value: serde_json::Value = serde_json::from_str(&render(&[&b])).unwrap();

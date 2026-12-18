@@ -13,6 +13,8 @@ pub struct Frontmatter {
     pub description: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub space: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reuse_tab_prefix: Option<String>,
 }
 
 #[derive(Debug)]
@@ -47,6 +49,7 @@ impl Frontmatter {
             added: Some(added),
             description: None,
             space: None,
+            reuse_tab_prefix: None,
         }
     }
 
@@ -58,6 +61,7 @@ impl Frontmatter {
             added,
             description: None,
             space: None,
+            reuse_tab_prefix: None,
         }
     }
 }

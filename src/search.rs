@@ -138,6 +138,7 @@ mod tests {
                 added: added.map(str::to_string),
                 description: None,
                 space: None,
+                reuse_tab_prefix: None,
             },
         }
     }

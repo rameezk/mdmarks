@@ -29,6 +29,7 @@ mod tests {
                 added: None,
                 description: None,
                 space: None,
+                reuse_tab_prefix: None,
             },
         }
     }
