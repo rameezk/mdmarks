@@ -425,3 +425,49 @@ fn open_with_reuse_tab_off_never_looks_at_tabs() {
     assert!(h.focused().is_empty());
     assert_eq!(h.launched().last().map(String::as_str), Some(url));
 }
+
+#[test]
+fn open_reuses_a_tab_under_a_configured_prefix() {
+    let h = harness();
+    let url = "https://github.com/orgs/acme/projects/17/views/2";
+    h.seed("x.md", url, "Board", "work");
+    h.write_config(&format!(
+        "reuse_tab_prefixes = [\"https://github.com/orgs/acme/projects/17\"]\n{HELIUM_WORK}"
+    ));
+    h.write_local_state("net.imput.helium", LOCAL_STATE);
+    h.browser_has_tabs(&[(
+        "111",
+        1,
+        1,
+        "https://github.com/orgs/acme/projects/17/views/4?pane=issue&itemId=9",
+    )]);
+
+    h.mdmarks()
+        .args(["open", url])
+        .assert()
+        .success()
+        .stdout(predicates::str::contains("Switched to \"Board\""));
+
+    assert_eq!(h.focused(), vec!["111".to_string(), "1".to_string()]);
+    assert!(h.launched().is_empty());
+}
+
+#[test]
+fn open_rejects_an_invalid_reuse_tab_prefix() {
+    let h = harness();
+    let url = "https://example.com/a";
+    h.seed("x.md", url, "A", "work");
+    h.write_config(&format!(
+        "reuse_tab_prefixes = [\"not a url\"]\n{HELIUM_WORK}"
+    ));
+    h.write_local_state("net.imput.helium", LOCAL_STATE);
+
+    h.mdmarks()
+        .args(["open", url])
+        .assert()
+        .failure()
+        .stderr(predicates::str::contains("reuse_tab_prefixes"))
+        .stderr(predicates::str::contains("not a url"));
+
+    assert!(h.launched().is_empty());
+}
